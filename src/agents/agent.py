@@ -25,7 +25,7 @@ from coze_coding_utils.runtime_ctx.context import default_headers, new_context
 
 from storage.memory.memory_saver import get_memory_saver
 from tools.job_tools import list_jobs, create_job, get_job_detail, save_job_resumes
-from tools.resume_tools import parse_resume, filter_resumes, batch_parse_resumes
+from tools.resume_tools import parse_resume, filter_resumes
 from tools.feishu_tools import send_text_notification, send_recruitment_result
 
 LLM_CONFIG = "config/agent_llm_config.json"
@@ -81,7 +81,6 @@ def build_agent(ctx=None):
         save_job_resumes,
         parse_resume,
         filter_resumes,
-        batch_parse_resumes,
         send_text_notification,
         send_recruitment_result,
     ]

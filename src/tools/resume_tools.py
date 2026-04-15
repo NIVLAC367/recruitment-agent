@@ -4,30 +4,65 @@
 """
 
 from langchain.tools import tool
-from typing import List, Dict, Optional
+from typing import List, Dict
 from coze_coding_utils.log.write_log import request_context
 from coze_coding_utils.runtime_ctx.context import new_context
 from coze_coding_dev_sdk import LLMClient
 from langchain_core.messages import SystemMessage, HumanMessage
 
 
-# New Waves 公司的筛选标准
+# 筛选评分维度定义
 FILTER_CRITERIA = """
-## New Waves 公司简历筛选标准
+## New Waves 简历筛选标准（7维度评分）
 
-### 必须满足的条件（每项25分，共100分）：
-1. **英语能力**：雅思6.5分及以上，或专业八级，或其他等效证明
-2. **营销背景**：营销专业背景 或 欧美市场数字营销工作经验
+### 评分维度（每项0-10分，总分70分）
 
-### 加分项（每项10分，最高30分）：
-3. **审美能力**：有设计、创意相关内容创作经历
-4. **分析能力**：有市场分析、数据分析、品牌策略等相关经验
-5. **协作能力**：有团队协作、项目管理、沟通表达相关经验
+1. **英语能力** (0-10)
+   - 雅思7+/托福100+/专八优秀：8-10分
+   - 雅思6.5/专八良好/海外留学背景：6-7分
+   - 雅思6/cet-6优秀：4-5分
+   - 无明确英语证明：0-3分
+   - 注意：市场业务类岗位要求较高，设计/技能类岗位可适当放宽1-2分
 
-### 评分规则：
-- 必须项必须满足才能进入推荐名单
-- 加分项根据简历内容酌情给分
-- 总分 = 必须项(0-100) + 加分项(0-30)，满分130分
+2. **工作经验匹配度** (0-10)
+   - 3年以上直接相关经验：8-10分
+   - 1-3年相关经验或有成功案例：6-7分
+   - 跨行业但有迁移能力：4-5分
+   - 经验较少或相关性弱：0-3分
+
+3. **营销能力** (0-10)
+   - 有完整营销项目经验+数据成果：8-10分
+   - 有营销经验但深度不足：6-7分
+   - 有相关技能但缺乏实战：4-5分
+   - 无营销相关背景：0-3分
+
+4. **逻辑性/条理性** (0-10)
+   - 简历结构清晰、时间线连贯、描述有逻辑：8-10分
+   - 基本清晰但有少量混乱：6-7分
+   - 有明显逻辑问题或时间断层：0-5分
+
+5. **团队协作能力** (0-10)
+   - 有团队管理经验或跨部门协调经验：8-10分
+   - 有团队协作经验：6-7分
+   - 主要是独立工作：4-5分
+   - 无法判断：0-3分
+
+6. **欧美市场/文化了解程度** (0-10)
+   - 有欧美市场深度运营经验+文化理解：8-10分
+   - 有海外经验但深度一般：6-7分
+   - 仅有英语能力但无海外经验：3-5分
+   - 无任何海外关联：0-2分
+
+7. **审美能力** (0-10)
+   - 有设计作品集+视觉相关经验：8-10分
+   - 个人形象/简历排版专业：6-7分
+   - 简历风格中规中矩：4-5分
+   - 简历粗糙/头像不专业/审美差：0-3分
+
+### 门槛规则
+- **强烈推荐：56分以上（80%+）** ⭐⭐⭐
+- **推荐：42-55分（60%-79%）** ⭐⭐
+- **不推荐：42分以下** ❌
 """
 
 
@@ -35,6 +70,18 @@ def _get_llm_client():
     """获取LLM客户端"""
     ctx = request_context.get() or new_context(method="parse_resume")
     return LLMClient(ctx=ctx)
+
+
+def _get_text_content(content):
+    """安全获取文本内容"""
+    if isinstance(content, str):
+        return content
+    elif isinstance(content, list):
+        if content and isinstance(content[0], str):
+            return " ".join(content)
+        else:
+            return " ".join(item.get("text", "") for item in content if isinstance(item, dict))
+    return str(content)
 
 
 @tool
@@ -60,6 +107,7 @@ def parse_resume(resume_url: str, candidate_name: str = "未知候选人") -> st
 4. **英语能力**：雅思/托福/专八等成绩，或其他英语能力证明
 5. **专业技能**：营销、创意、数据分析、设计等技能
 6. **其他亮点**：项目经历、作品集、获奖情况等
+7. **简历印象**：整体排版风格、头像风格（如果可见）、专业度评价
 
 请以结构化的JSON格式输出：
 
@@ -76,7 +124,7 @@ def parse_resume(resume_url: str, candidate_name: str = "未知候选人") -> st
     "english_ability": "英语能力描述（雅思/专八/其他）",
     "skills": ["技能1", "技能2"],
     "highlights": ["亮点1", "亮点2"],
-    "raw_text": "完整简历文本（用于后续分析）"
+    "resume_impression": "整体印象描述（排版、头像、专业度）"
 }}
 ```
 
@@ -97,11 +145,7 @@ def parse_resume(resume_url: str, candidate_name: str = "未知候选人") -> st
             temperature=0.3
         )
         
-        content = response.content
-        if isinstance(content, list):
-            content = " ".join([item.get("text", "") for item in content if isinstance(item, dict)])
-        elif not isinstance(content, str):
-            content = str(content)
+        content = _get_text_content(response.content)
         
         # 尝试提取JSON部分
         if "```json" in content:
@@ -113,7 +157,6 @@ def parse_resume(resume_url: str, candidate_name: str = "未知候选人") -> st
             json_end = content.rfind("}") + 1
             json_str = content[json_start:json_end].strip()
         else:
-            # 如果无法解析为JSON，返回原始文本
             return f"✅ 简历解析完成（候选人：{candidate_name}）\n\n⚠️ 无法结构化解析，返回原文：\n\n{content}"
         
         import json
@@ -122,7 +165,23 @@ def parse_resume(resume_url: str, candidate_name: str = "未知候选人") -> st
         # 保存候选人名称
         parsed_data['name'] = candidate_name if candidate_name != "未知候选人" else parsed_data.get('name', '未知')
         
-        return f"✅ 简历解析完成\n\n**候选人：** {parsed_data.get('name', '未知')}\n\n**教育背景：**\n" + _format_education(parsed_data.get('education', [])) + "\n\n**英语能力：** " + parsed_data.get('english_ability', '未提供') + "\n\n**核心技能：** " + ", ".join(parsed_data.get('skills', [])[:5]) + "\n\n**工作经历摘要：** " + _format_experience(parsed_data.get('experience', []))
+        return f"""✅ 简历解析完成
+
+**候选人：** {parsed_data.get('name', '未知')}
+**简历印象：** {parsed_data.get('resume_impression', '未提供')}
+
+**教育背景：**
+{_format_education(parsed_data.get('education', []))}
+
+**英语能力：** {parsed_data.get('english_ability', '未提供')}
+
+**核心技能：** {', '.join(parsed_data.get('skills', [])[:5])}
+
+**工作经历摘要：**
+{_format_experience(parsed_data.get('experience', []))}
+
+**其他亮点：** {', '.join(parsed_data.get('highlights', [])[:3])}
+"""
         
     except Exception as e:
         return f"❌ 简历解析失败：{str(e)}\n\n请检查简历图片是否清晰，或稍后重试。"
@@ -132,20 +191,20 @@ def _format_education(education: List[dict]) -> str:
     """格式化教育背景"""
     if not education:
         return "未提供"
-    return "\n".join([f"- {e.get('school', '')} | {e.get('major', '')} | {e.get('degree', '')}" for e in education[:2]])
+    return "\n".join([f"- {e.get('school', '')} | {e.get('major', '')} | {e.get('degree', '')} | {e.get('graduation', '')}" for e in education[:2]])
 
 
 def _format_experience(experience: List[dict]) -> str:
     """格式化工作经历"""
     if not experience:
         return "未提供"
-    return "\n".join([f"- {e.get('company', '')} ({e.get('duration', '')}) | {e.get('position', '')}" for e in experience[:3]])
+    return "\n".join([f"- {e.get('company', '')} ({e.get('duration', '')}) | {e.get('position', '')}\n  {e.get('responsibilities', '')[:100]}..." for e in experience[:3]])
 
 
 @tool
 def filter_resumes(job_id: str, job_name: str, resumes: List[dict]) -> str:
     """
-    根据岗位要求筛选简历并评分。
+    根据7维度标准筛选简历并评分。
     
     参数：
         job_id: 岗位ID
@@ -162,7 +221,7 @@ def filter_resumes(job_id: str, job_name: str, resumes: List[dict]) -> str:
         return "❌ 未提供简历数据，请先上传并解析简历。"
     
     # 构建筛选prompt
-    filter_prompt = f"""你是New Waves公司的专业HR，请根据以下标准对候选人简历进行筛选和评分。
+    filter_prompt = f"""你是New Waves公司的专业HR，请根据7个维度对候选人简历进行筛选和评分。
 
 ### 岗位信息：
 **岗位名称：** {job_name}
@@ -178,6 +237,7 @@ def filter_resumes(job_id: str, job_name: str, resumes: List[dict]) -> str:
         resume_text = f"""
 --- 简历 {i} ---
 姓名：{resume.get('name', '未知')}
+简历印象：{resume.get('resume_impression', '未提供')}
 教育背景：{_format_education(resume.get('education', []))}
 英语能力：{resume.get('english_ability', '未提供')}
 核心技能：{', '.join(resume.get('skills', []))}
@@ -188,7 +248,7 @@ def filter_resumes(job_id: str, job_name: str, resumes: List[dict]) -> str:
     
     filter_prompt += """
 ### 输出要求：
-请对每份简历进行评分，并输出以下格式的结果：
+请对每份简历进行7维度评分，并输出以下格式的结果：
 
 ```json
 {
@@ -197,28 +257,32 @@ def filter_resumes(job_id: str, job_name: str, resumes: List[dict]) -> str:
         {
             "rank": 1,
             "name": "姓名",
-            "total_score": 95,
-            "must_have_score": 85,
-            "bonus_score": 10,
-            "strengths": ["优势1", "优势2"],
-            "concerns": ["顾虑1", "顾虑2"],
-            "recommendation": "强烈推荐/推荐/待定"
+            "total_score": 56,
+            "percentage": "80%",
+            "recommendation_level": "强烈推荐",
+            "resume_impression": "一句话描述简历印象",
+            "scores": {
+                "english": {"score": 8, "note": "雅思7.5，有海外留学经历"},
+                "experience": {"score": 7, "note": "3年海外社媒运营经验"},
+                "marketing": {"score": 8, "note": "熟悉TikTok、Instagram运营"},
+                "logic": {"score": 7, "note": "简历结构清晰，项目描述完整"},
+                "teamwork": {"score": 6, "note": "有跨部门协作经验"},
+                "cultural": {"score": 7, "note": "深度熟悉欧美文化"},
+                "aesthetic": {"score": 7, "note": "有设计作品集"}
+            },
+            "core_experience": ["关键经历1", "关键经历2"],
+            "keywords": ["关键词1", "关键词2", "关键词3"]
         }
     ],
     "not_recommended": [
         {
             "name": "姓名",
-            "reason": "不推荐原因",
-            "missing_criteria": ["缺失项1", "缺失项2"]
+            "score": 35,
+            "reason": "简要原因"
         }
     ]
 }
 ```
-
-评分说明：
-- 必须项(英语能力、营销背景)必须满足才能推荐
-- 加分项根据实际情况酌情给分
-- 总分 = 必须项得分 + 加分项得分
 
 请直接输出JSON格式的评分结果，不要有其他解释文字。"""
 
@@ -235,11 +299,7 @@ def filter_resumes(job_id: str, job_name: str, resumes: List[dict]) -> str:
             max_completion_tokens=8000
         )
         
-        content = response.content
-        if isinstance(content, list):
-            content = " ".join([item.get("text", "") for item in content if isinstance(item, dict)])
-        elif not isinstance(content, str):
-            content = str(content)
+        content = _get_text_content(response.content)
         
         # 提取JSON结果
         if "```json" in content:
@@ -257,11 +317,18 @@ def filter_resumes(job_id: str, job_name: str, resumes: List[dict]) -> str:
         result = json.loads(json_str)
         
         # 格式化输出结果
+        stars_map = {
+            "强烈推荐": "⭐⭐⭐",
+            "推荐": "⭐⭐",
+            "待定": "⭐",
+            "不推荐": "❌"
+        }
+        
         output = f"""## 📋 简历筛选结果
 
 ### 岗位：{job_name}
-### 筛选标准：New Waves 招聘标准
 ### 收到简历：{result.get('total_candidates', len(resumes))} 份
+### 门槛分数：42/70（60%）
 
 ---
 
@@ -272,22 +339,28 @@ def filter_resumes(job_id: str, job_name: str, resumes: List[dict]) -> str:
         if recommended:
             output += f"### ✅ 推荐候选人（{len(recommended)} 人）\n\n"
             for candidate in recommended:
-                rec_emoji = "🌟" if candidate.get('recommendation') == '强烈推荐' else "👍"
-                output += f"""#### {candidate.get('rank')}. {candidate.get('name')} {rec_emoji}
-**总分：{candidate.get('total_score')}/130** （必须项：{candidate.get('must_have_score')}/100 + 加分项：{candidate.get('bonus_score')}/30）
+                stars = stars_map.get(candidate.get('recommendation_level', '推荐'), "⭐⭐")
+                scores = candidate.get('scores', {})
+                
+                output += f"""#### {candidate.get('rank')}. {candidate.get('name')} - {candidate.get('total_score')}/70 {stars}
+**简历印象**：{candidate.get('resume_impression', '无')}
 
-**✅ 亮点：**
+| 维度 | 得分 | 说明 |
+|------|------|------|
+n| 英语能力 | {scores.get('english', {}).get('score', '-')}/10 | {scores.get('english', {}).get('note', '-')} |
+| 经验匹配 | {scores.get('experience', {}).get('score', '-')}/10 | {scores.get('experience', {}).get('note', '-')} |
+| 营销能力 | {scores.get('marketing', {}).get('score', '-')}/10 | {scores.get('marketing', {}).get('note', '-')} |
+| 逻辑条理 | {scores.get('logic', {}).get('score', '-')}/10 | {scores.get('logic', {}).get('note', '-')} |
+| 团队协作 | {scores.get('teamwork', {}).get('score', '-')}/10 | {scores.get('teamwork', {}).get('note', '-')} |
+| 欧美了解 | {scores.get('cultural', {}).get('score', '-')}/10 | {scores.get('cultural', {}).get('note', '-')} |
+| 审美能力 | {scores.get('aesthetic', {}).get('score', '-')}/10 | {scores.get('aesthetic', {}).get('note', '-')} |
+
+**核心经历**：
 """
-                for strength in candidate.get('strengths', []):
-                    output += f"- {strength}\n"
+                for exp in candidate.get('core_experience', []):
+                    output += f"- {exp}\n"
                 
-                concerns = candidate.get('concerns', [])
-                if concerns:
-                    output += "\n**⚠️ 需关注：**\n"
-                    for concern in concerns:
-                        output += f"- {concern}\n"
-                
-                output += f"\n**推荐等级：** {candidate.get('recommendation')}\n\n---\n\n"
+                output += f"\n**关键词**：{' '.join(['#' + k for k in candidate.get('keywords', [])])}\n\n---\n\n"
         else:
             output += "### ✅ 推荐候选人：暂无\n\n"
         
@@ -296,45 +369,9 @@ def filter_resumes(job_id: str, job_name: str, resumes: List[dict]) -> str:
         if not_recommended:
             output += f"### ❌ 暂不推荐（{len(not_recommended)} 人）\n\n"
             for candidate in not_recommended:
-                output += f"""**{candidate.get('name')}**
-- 不推荐原因：{candidate.get('reason')}
-- 缺失项：{', '.join(candidate.get('missing_criteria', []))}
-
----
-"""
+                output += f"- **{candidate.get('name')}** ({candidate.get('score', 0)}/70) - {candidate.get('reason', '不满足基本要求')}\n"
         
         return output
         
     except Exception as e:
         return f"❌ 筛选失败：{str(e)}"
-
-
-@tool
-def batch_parse_resumes(resume_urls: List[str], candidate_names: List[str] = None) -> str:
-    """
-    批量解析多份简历。
-    
-    参数：
-        resume_urls: 简历图片或PDF的公开访问链接列表
-        candidate_names: 对应的候选人姓名列表（可选）
-    
-    返回：
-        所有简历的解析结果
-    """
-    ctx = request_context.get() or new_context(method="batch_parse_resumes")
-    
-    if candidate_names is None:
-        candidate_names = ["未知候选人"] * len(resume_urls)
-    elif len(candidate_names) < len(resume_urls):
-        candidate_names.extend(["未知候选人"] * (len(resume_urls) - len(candidate_names)))
-    
-    results = []
-    for i, (url, name) in enumerate(zip(resume_urls, candidate_names), 1):
-        result = parse_resume(url, name)
-        results.append((i, name, result))
-    
-    output = f"## 📄 批量简历解析完成（共 {len(resume_urls)} 份）\n\n"
-    for idx, name, result in results:
-        output += f"### {idx}. {name}\n{result}\n\n"
-    
-    return output
